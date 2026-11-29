@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, LogOut, Layers, Landmark, ScrollText, ShieldAlert } from 'lucide-react';
-import {
+import type {
   api,
   ApiMetrics,
   clearAuthCredentials,
