@@ -1,0 +1,368 @@
+import hashlib
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from app.models import CustomerMatchReview, DealSync, ItemMapping, MilestoneInvoice
+from app.services.audit_log import PermanentApiError, TransientApiError
+from app.services.hubspot_client import HubSpotClient
+from app.services.matching import (
+    CrmCompany,
+    CrmLineItem,
+    MatchStatus,
+    ZohoCustomerCandidate,
+    ZohoItem,
+    map_deal_items,
+    match_customer,
+)
+from app.services.money import calculate_vat_and_total, round_money, split_into_milestones
+from app.services.zoho_client import ZohoBooksClient
+
+
+def _find_vat_tax_id(zoho: ZohoBooksClient, vat_rate: Decimal, crm_deal_id: str) -> Optional[str]:
+    taxes = zoho.list_taxes(crm_deal_id=crm_deal_id)
+    for tax in taxes:
+        pct = Decimal(str(tax.get("tax_percentage", 0)))
+        if pct == vat_rate:
+            return str(tax["tax_id"])
+    return None
+
+
+def _ensure_milestones_in_db(db: Session, deal_sync: DealSync) -> list[MilestoneInvoice]:
+    existing = {
+        m.milestone_number: m
+        for m in db.query(MilestoneInvoice).filter_by(deal_sync_id=deal_sync.id).all()
+    }
+    if len(existing) == 3:
+        return [existing[1], existing[2], existing[3]]
+
+    breakdowns = split_into_milestones(deal_sync.net_amount, deal_sync.vat_rate)
+    rows: list[MilestoneInvoice] = []
+    for b in breakdowns:
+        if b.milestone_number in existing:
+            rows.append(existing[b.milestone_number])
+            continue
+        row = MilestoneInvoice(
+            deal_sync_id=deal_sync.id,
+            milestone_number=b.milestone_number,
+            label=b.label,
+            percentage=b.percentage,
+            net_amount=b.net_amount,
+            vat_amount=b.vat_amount,
+            total_amount=b.total_amount,
+            status="not_created",
+        )
+        db.add(row)
+        rows.append(row)
+    db.commit()
+    return rows
+
+
+def sync_deal_to_zoho(
+    db: Session,
+    crm_deal_id: str,
+    *,
+    raise_milestone: Optional[int] = 1,
+) -> DealSync:
+    """
+    Idempotently sync a HubSpot Closed Won deal to Zoho Books:
+      1. Fetch deal, company, and line items from HubSpot
+      2. Match or create Zoho customer (pause for human if ambiguous)
+      3. Strictly map CRM products to Zoho items (never guess)
+      4. Create Sales Order (with crash-recovery reference lookup)
+      5. Optionally raise milestone invoice (1, 2, or 3)
+    """
+    sync_run_id = uuid.uuid4().hex[:12]
+    hubspot = HubSpotClient(db, sync_run_id=sync_run_id)
+    zoho = ZohoBooksClient(db, sync_run_id=sync_run_id)
+
+    deal_sync = db.query(DealSync).filter_by(crm_deal_id=crm_deal_id).first()
+
+    try:
+        hs_deal = hubspot.get_deal(crm_deal_id)
+        props = hs_deal.get("properties", {})
+        deal_name = props.get("dealname") or f"Deal {crm_deal_id}"
+        deal_stage = (props.get("dealstage") or "").lower()
+        currency = props.get("deal_currency_code") or "AED"
+        net_amount = round_money(props.get("amount") or "0")
+
+        # Out-of-order / non-Closed-Won guard
+        if deal_stage != "closedwon":
+            if deal_sync is None:
+                deal_sync = DealSync(
+                    crm_deal_id=crm_deal_id,
+                    deal_name=deal_name,
+                    deal_stage=deal_stage,
+                    crm_company_name="Unknown",
+                    net_amount=net_amount,
+                    currency=currency,
+                    sync_status="IGNORED_NOT_WON",
+                )
+                db.add(deal_sync)
+                db.commit()
+            return deal_sync
+
+        # Load associated company
+        associations = hs_deal.get("associations", {})
+        company_ids = [c["id"] for c in associations.get("companies", {}).get("results", [])]
+        if not company_ids:
+            raise PermanentApiError(f"Deal {crm_deal_id} has no associated company in HubSpot")
+
+        hs_company = hubspot.get_company(company_ids[0], crm_deal_id=crm_deal_id)
+        c_props = hs_company.get("properties", {})
+        crm_company = CrmCompany(
+            name=c_props.get("name") or f"Company {company_ids[0]}",
+            email=c_props.get("email"),
+            domain=c_props.get("domain"),
+            tax_number=c_props.get("tax_id"),
+        )
+
+        # Load line items
+        line_item_ids = [li["id"] for li in associations.get("line_items", {}).get("results", [])]
+        crm_items: list[CrmLineItem] = []
+        for li_id in line_item_ids:
+            li = hubspot.get_line_item(li_id, crm_deal_id=crm_deal_id)
+            li_props = li.get("properties", {})
+            crm_items.append(
+                CrmLineItem(
+                    product_id=str(li_props.get("hs_product_id") or li_id),
+                    sku=li_props.get("hs_sku"),
+                    name=li_props.get("name") or "Unnamed Item",
+                    quantity=int(float(li_props.get("quantity") or 1)),
+                    unit_price=str(li_props.get("price") or "0"),
+                )
+            )
+
+        if not crm_items:
+            raise PermanentApiError(f"Deal {crm_deal_id} has no line items in HubSpot")
+
+        if deal_sync is None:
+            deal_sync = DealSync(
+                crm_deal_id=crm_deal_id,
+                deal_name=deal_name,
+                deal_stage=deal_stage,
+                crm_company_id=company_ids[0],
+                crm_company_name=crm_company.name,
+                crm_company_email=crm_company.email,
+                crm_company_tax_number=crm_company.tax_number,
+                net_amount=net_amount,
+                vat_rate=Decimal("5.00"),
+                currency=currency,
+                sync_status="PENDING",
+            )
+            db.add(deal_sync)
+            db.commit()
+            db.refresh(deal_sync)
+
+        _ensure_milestones_in_db(db, deal_sync)
+
+        # Step B: Resolve Zoho Customer
+        if not deal_sync.zoho_customer_id:
+            raw_customers = zoho.list_customers(crm_deal_id=crm_deal_id)
+            candidates = [
+                ZohoCustomerCandidate(
+                    contact_id=str(c["contact_id"]),
+                    contact_name=c.get("contact_name", ""),
+                    email=c.get("email"),
+                    website=c.get("website"),
+                    tax_number=c.get("tax_reg_no") or c.get("trn"),
+                )
+                for c in raw_customers
+            ]
+            match_res = match_customer(crm_company, candidates)
+
+            if match_res.status == MatchStatus.AMBIGUOUS:
+                existing_review = (
+                    db.query(CustomerMatchReview)
+                    .filter_by(deal_sync_id=deal_sync.id, status="OPEN")
+                    .first()
+                )
+                if not existing_review:
+                    review = CustomerMatchReview(
+                        deal_sync_id=deal_sync.id,
+                        crm_company_name=crm_company.name,
+                        candidates_json=json.dumps([c.__dict__ for c in match_res.candidates]),
+                        status="OPEN",
+                    )
+                    db.add(review)
+                deal_sync.sync_status = "AWAITING_CUSTOMER_REVIEW"
+                deal_sync.last_error = match_res.reason
+                db.commit()
+                return deal_sync
+
+            if match_res.status == MatchStatus.MATCHED and match_res.matched_customer:
+                deal_sync.zoho_customer_id = match_res.matched_customer.contact_id
+                deal_sync.zoho_customer_name = match_res.matched_customer.contact_name
+            else:
+                created = zoho.create_customer(
+                    {
+                        "contact_name": crm_company.name,
+                        "company_name": crm_company.name,
+                        "contact_type": "customer",
+                        "email": crm_company.email,
+                        "custom_fields": [{"label": "CRM Company ID", "value": company_ids[0]}] if company_ids else [],
+                    },
+                    crm_deal_id=crm_deal_id,
+                )
+                deal_sync.zoho_customer_id = str(created["contact_id"])
+                deal_sync.zoho_customer_name = created.get("contact_name", crm_company.name)
+
+            db.commit()
+
+        # Step C: Strict Item Mapping
+        raw_zoho_items = zoho.list_items(crm_deal_id=crm_deal_id)
+        zoho_items = [
+            ZohoItem(item_id=str(i["item_id"]), sku=i.get("sku"), name=i.get("name", ""))
+            for i in raw_zoho_items
+        ]
+        explicit_rows = db.query(ItemMapping).all()
+        explicit_map = {r.crm_product_id: r.zoho_item_id for r in explicit_rows}
+
+        mapping_res = map_deal_items(crm_items, zoho_items, explicit_mappings=explicit_map)
+        if mapping_res.unmapped or mapping_res.ambiguous:
+            missing_names = [i.name for i in mapping_res.unmapped] + [i.name for i, _ in mapping_res.ambiguous]
+            deal_sync.sync_status = "UNMAPPED_ITEMS"
+            deal_sync.last_error = f"Unmapped or ambiguous items (never guessed): {', '.join(missing_names)}"
+            db.commit()
+            return deal_sync
+
+        # Step D: Create Sales Order (crash-safe)
+        so_ref = f"CRM-{crm_deal_id}"
+        tax_id = _find_vat_tax_id(zoho, deal_sync.vat_rate, crm_deal_id)
+
+        if not deal_sync.zoho_sales_order_id:
+            existing_so = zoho.find_sales_order_by_reference(so_ref, crm_deal_id=crm_deal_id)
+            if existing_so:
+                so = existing_so
+            else:
+                so_line_items = []
+                for li in crm_items:
+                    z_item = mapping_res.mapped[li.product_id]
+                    entry = {
+                        "item_id": z_item.item_id,
+                        "quantity": li.quantity,
+                        "rate": float(round_money(li.unit_price)),
+                    }
+                    if tax_id:
+                        entry["tax_id"] = tax_id
+                    so_line_items.append(entry)
+
+                so = zoho.create_sales_order(
+                    {
+                        "customer_id": deal_sync.zoho_customer_id,
+                        "reference_number": so_ref,
+                        "line_items": so_line_items,
+                        "notes": f"Synced from HubSpot Deal {crm_deal_id} ({deal_name})",
+                    },
+                    crm_deal_id=crm_deal_id,
+                )
+
+            _, _, expected_gross = calculate_vat_and_total(deal_sync.net_amount, deal_sync.vat_rate)
+            deal_sync.zoho_sales_order_id = str(so["salesorder_id"])
+            deal_sync.zoho_sales_order_number = so.get("salesorder_number")
+            deal_sync.sales_order_total = round_money(so.get("total", expected_gross))
+            deal_sync.sync_status = "SALES_ORDER_CREATED"
+            deal_sync.last_error = None
+            db.commit()
+
+        # Step E: Raise Milestone Invoice if requested
+        if raise_milestone in (1, 2, 3):
+            create_milestone_invoice(db, zoho, deal_sync, raise_milestone, tax_id=tax_id)
+
+        return deal_sync
+
+    except TransientApiError as exc:
+        if deal_sync:
+            deal_sync.sync_status = "FAILED_TRANSIENT"
+            deal_sync.last_error = str(exc)
+            deal_sync.retry_count += 1
+            delay_min = min(60, 2 ** deal_sync.retry_count)
+            deal_sync.next_retry_at = datetime.now(timezone.utc) + timedelta(minutes=delay_min)
+            db.commit()
+        raise
+
+    except PermanentApiError as exc:
+        if deal_sync:
+            deal_sync.sync_status = "FAILED_PERMANENT"
+            deal_sync.last_error = str(exc)
+            db.commit()
+            try:
+                hubspot.update_deal_properties(
+                    crm_deal_id,
+                    {"zoho_sync_status": "FAILED_PERMANENT", "zoho_sync_error": str(exc)[:500]},
+                )
+            except Exception:
+                pass
+        raise
+
+
+def create_milestone_invoice(
+    db: Session,
+    zoho: ZohoBooksClient,
+    deal_sync: DealSync,
+    milestone_number: int,
+    *,
+    tax_id: Optional[str] = None,
+) -> MilestoneInvoice:
+    milestone = (
+        db.query(MilestoneInvoice)
+        .filter_by(deal_sync_id=deal_sync.id, milestone_number=milestone_number)
+        .first()
+    )
+    if not milestone:
+        raise PermanentApiError(f"Milestone {milestone_number} not initialized for deal {deal_sync.crm_deal_id}")
+
+    if milestone.zoho_invoice_id:
+        return milestone
+
+    if not deal_sync.zoho_sales_order_id:
+        raise PermanentApiError(f"Cannot invoice milestone {milestone_number} before Sales Order exists")
+
+    inv_ref = f"CRM-{deal_sync.crm_deal_id}-M{milestone_number}"
+    existing_inv = zoho.find_invoice_by_reference(inv_ref, crm_deal_id=deal_sync.crm_deal_id)
+
+    if existing_inv:
+        inv = existing_inv
+    else:
+        if not tax_id:
+            tax_id = _find_vat_tax_id(zoho, deal_sync.vat_rate, deal_sync.crm_deal_id)
+
+        so_detail = zoho.get_sales_order(deal_sync.zoho_sales_order_id, crm_deal_id=deal_sync.crm_deal_id)
+        so_items = so_detail.get("line_items", [])
+        first_item_id = so_items[0].get("item_id") if so_items else None
+
+        line_item = {
+            "name": f"{deal_sync.deal_name} - Milestone {milestone_number} ({milestone.label})",
+            "quantity": 1,
+            "rate": float(milestone.net_amount),
+        }
+        if first_item_id:
+            line_item["item_id"] = first_item_id
+        if tax_id:
+            line_item["tax_id"] = tax_id
+
+        inv = zoho.create_invoice(
+            {
+                "customer_id": deal_sync.zoho_customer_id,
+                "salesorder_id": deal_sync.zoho_sales_order_id,
+                "reference_number": inv_ref,
+                "payment_terms": 30,
+                "line_items": [line_item],
+                "notes": f"Milestone {milestone_number} ({milestone.label}) for HubSpot Deal {deal_sync.crm_deal_id}",
+            },
+            crm_deal_id=deal_sync.crm_deal_id,
+        )
+
+    milestone.zoho_invoice_id = str(inv["invoice_id"])
+    milestone.invoice_number = inv.get("invoice_number")
+    milestone.status = inv.get("status", "draft")
+    milestone.balance = round_money(inv.get("balance", milestone.total_amount))
+    if inv.get("due_date"):
+        milestone.due_date = datetime.strptime(inv["due_date"], "%Y-%m-%d").date()
+    milestone.last_synced_at = datetime.now(timezone.utc)
+    db.commit()
+    return milestone
