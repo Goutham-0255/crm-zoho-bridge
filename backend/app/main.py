@@ -526,7 +526,7 @@ def manual_sync_run(db: Session = Depends(get_db), _: str = Depends(verify_revie
                 crm_checked += 1
                 deal_id = str(deal["id"])
                 existing = db.query(DealSync).filter_by(crm_deal_id=deal_id).first()
-                if not existing or existing.sync_status == "PENDING":
+                if not existing or existing.sync_status in ("PENDING", "UNMAPPED_ITEMS"):
                     try:
                         sync_deal_to_zoho(db, deal_id, raise_milestone=1)
                         crm_synced += 1
