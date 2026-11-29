@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, LogOut, Layers, Landmark, ScrollText, ShieldAlert } from 'lucide-react';
-import type {
+import {
   api,
-  ApiMetrics,
   clearAuthCredentials,
+  getAuthHeader,
+  setAuthCredentials,
+} from './api';
+import type {
+  ApiMetrics,
   CollectionRow,
   DealSyncItem,
-  getAuthHeader,
   IntegrationLogRow,
   ReviewItem,
-  setAuthCredentials,
 } from './api';
 import { DealsView } from './components/DealsView';
 import { CollectionsView } from './components/CollectionsView';
