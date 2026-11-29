@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, LogOut, X } from 'lucide-react';
+import { RefreshCw, LogOut, X, Eye, EyeOff } from 'lucide-react';
 import {
   api,
   clearAuthCredentials,
@@ -42,6 +42,7 @@ export default function App() {
   const [authed, setAuthed] = useState<boolean>(Boolean(getAuthHeader()));
   const [username, setUsername] = useState('reviewer');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
 
   const [tab, setTab] = useState<Tab>('deals');
@@ -98,9 +99,13 @@ export default function App() {
     try {
       await api.checkAuth();
       setAuthed(true);
-    } catch {
+    } catch (err) {
       clearAuthCredentials();
-      setAuthError('Invalid username or password');
+      if (err instanceof Error && err.message !== 'UNAUTHORIZED') {
+        setAuthError(`Connection error: ${err.message}`);
+      } else {
+        setAuthError('Invalid username or password');
+      }
     }
   };
 
@@ -136,14 +141,24 @@ export default function App() {
               <label className="mb-1 block text-[12px] font-medium text-zinc-700">
                 Password
               </label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
-                placeholder="••••••••"
-                required
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-md border border-zinc-200 bg-white py-1.5 pl-3 pr-9 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                  placeholder="••••••••"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute inset-y-0 right-0 flex items-center px-2.5 text-zinc-400 hover:text-zinc-700"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
             </div>
             {authError && <p className="text-[12px] text-red-600">{authError}</p>}
             <button
