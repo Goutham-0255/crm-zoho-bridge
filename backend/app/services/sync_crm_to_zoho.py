@@ -147,11 +147,6 @@ def sync_deal_to_zoho(
                         )
                     )
 
-        if not crm_items:
-            raise PermanentApiError(
-                f"Deal {crm_deal_id} has no products (add lines 'Item Name | Qty | Price' in Description)"
-            )
-
         if deal_sync is None:
             deal_sync = DealSync(
                 crm_deal_id=crm_deal_id,
@@ -171,6 +166,11 @@ def sync_deal_to_zoho(
             db.refresh(deal_sync)
 
         _ensure_milestones_in_db(db, deal_sync)
+
+        if not crm_items:
+            raise PermanentApiError(
+                f"Deal {crm_deal_id} has no products (add lines 'Item Name | Qty | Price' in Description)"
+            )
 
         # Step B: Resolve Zoho Customer
         if not deal_sync.zoho_customer_id:
@@ -210,16 +210,22 @@ def sync_deal_to_zoho(
                 deal_sync.zoho_customer_id = match_res.matched_customer.contact_id
                 deal_sync.zoho_customer_name = match_res.matched_customer.contact_name
             else:
-                created = zoho.create_customer(
-                    {
-                        "contact_name": crm_company.name,
-                        "company_name": crm_company.name,
-                        "contact_type": "customer",
-                        "email": crm_company.email,
-                        "custom_fields": [{"label": "CRM Company ID", "value": company_id}] if company_id else [],
-                    },
-                    crm_deal_id=crm_deal_id,
-                )
+                currency_id = None
+                for cur in zoho.list_currencies(crm_deal_id=crm_deal_id):
+                    if str(cur.get("currency_code", "")).upper() == deal_sync.currency.upper():
+                        currency_id = str(cur["currency_id"])
+                        break
+
+                customer_payload = {
+                    "contact_name": crm_company.name,
+                    "company_name": crm_company.name,
+                    "contact_type": "customer",
+                    "email": crm_company.email,
+                }
+                if currency_id:
+                    customer_payload["currency_id"] = currency_id
+
+                created = zoho.create_customer(customer_payload, crm_deal_id=crm_deal_id)
                 deal_sync.zoho_customer_id = str(created["contact_id"])
                 deal_sync.zoho_customer_name = created.get("contact_name", crm_company.name)
 
