@@ -33,7 +33,7 @@ export function DealsView({ deals, metrics, busyId, onRetrySync, onRaiseMileston
           <div className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{metrics?.total_zoho_calls ?? 0}</div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="text-xs font-medium text-slate-500">HubSpot API Calls</div>
+          <div className="text-xs font-medium text-slate-500">Zoho CRM Calls</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{metrics?.total_hubspot_calls ?? 0}</div>
         </div>
       </div>

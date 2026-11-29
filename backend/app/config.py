@@ -49,6 +49,13 @@ class Settings(BaseSettings):
         return ZOHO_REGION_DOMAINS[region][0]
 
     @property
+    def zoho_crm_base_url(self) -> str:
+        region = self.zoho_region.lower().strip()
+        if region not in ZOHO_REGION_DOMAINS:
+            raise ValueError(f"Unsupported ZOHO_REGION: {self.zoho_region}")
+        return ZOHO_REGION_DOMAINS[region][0].replace("/books/v3", "/crm/v6")
+
+    @property
     def zoho_accounts_base_url(self) -> str:
         region = self.zoho_region.lower().strip()
         if region not in ZOHO_REGION_DOMAINS:

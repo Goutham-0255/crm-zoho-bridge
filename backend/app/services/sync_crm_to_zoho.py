@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models import CustomerMatchReview, DealSync, ItemMapping, MilestoneInvoice
 from app.services.audit_log import PermanentApiError, TransientApiError
-from app.clients.hubspot_client import HubSpotClient
+from app.clients.zoho_crm_client import ZohoCrmClient
 from app.domain.matching import (
     CrmCompany,
     CrmLineItem,
@@ -77,21 +77,20 @@ def sync_deal_to_zoho(
       5. Optionally raise milestone invoice (1, 2, or 3)
     """
     sync_run_id = uuid.uuid4().hex[:12]
-    hubspot = HubSpotClient(db, sync_run_id=sync_run_id)
+    crm = ZohoCrmClient(db, sync_run_id=sync_run_id)
     zoho = ZohoBooksClient(db, sync_run_id=sync_run_id)
 
     deal_sync = db.query(DealSync).filter_by(crm_deal_id=crm_deal_id).first()
 
     try:
-        hs_deal = hubspot.get_deal(crm_deal_id)
-        props = hs_deal.get("properties", {})
-        deal_name = props.get("dealname") or f"Deal {crm_deal_id}"
-        deal_stage = (props.get("dealstage") or "").lower()
-        currency = props.get("deal_currency_code") or "AED"
-        net_amount = round_money(props.get("amount") or "0")
+        z_deal = crm.get_deal(crm_deal_id)
+        deal_name = z_deal.get("Deal_Name") or f"Deal {crm_deal_id}"
+        deal_stage = (z_deal.get("Stage") or "").strip().lower()
+        currency = z_deal.get("Currency") or "AED"
+        net_amount = round_money(z_deal.get("Amount") or "0")
 
         # Out-of-order / non-Closed-Won guard
-        if deal_stage != "closedwon":
+        if deal_stage != "closed won":
             if deal_sync is None:
                 deal_sync = DealSync(
                     crm_deal_id=crm_deal_id,
@@ -106,46 +105,43 @@ def sync_deal_to_zoho(
                 db.commit()
             return deal_sync
 
-        # Load associated company
-        associations = hs_deal.get("associations", {})
-        company_ids = [c["id"] for c in associations.get("companies", {}).get("results", [])]
-        if not company_ids:
-            raise PermanentApiError(f"Deal {crm_deal_id} has no associated company in HubSpot")
+        # Load associated account (company)
+        account_ref = z_deal.get("Account_Name") or {}
+        company_id = str(account_ref.get("id") or "")
+        if not company_id:
+            raise PermanentApiError(f"Deal {crm_deal_id} has no associated Account in Zoho CRM")
 
-        hs_company = hubspot.get_company(company_ids[0], crm_deal_id=crm_deal_id)
-        c_props = hs_company.get("properties", {})
+        z_account = crm.get_account(company_id, crm_deal_id=crm_deal_id)
         crm_company = CrmCompany(
-            name=c_props.get("name") or f"Company {company_ids[0]}",
-            email=c_props.get("email"),
-            domain=c_props.get("domain"),
-            tax_number=c_props.get("tax_id"),
+            name=z_account.get("Account_Name") or account_ref.get("name") or f"Account {company_id}",
+            email=z_account.get("Email"),
+            domain=z_account.get("Website"),
+            tax_number=z_account.get("TRN") or z_account.get("Tax_Number"),
         )
 
-        # Load line items
-        line_item_ids = [li["id"] for li in associations.get("line_items", {}).get("results", [])]
+        # Load deal products
+        raw_products = crm.get_deal_products(crm_deal_id)
         crm_items: list[CrmLineItem] = []
-        for li_id in line_item_ids:
-            li = hubspot.get_line_item(li_id, crm_deal_id=crm_deal_id)
-            li_props = li.get("properties", {})
+        for prod in raw_products:
             crm_items.append(
                 CrmLineItem(
-                    product_id=str(li_props.get("hs_product_id") or li_id),
-                    sku=li_props.get("hs_sku"),
-                    name=li_props.get("name") or "Unnamed Item",
-                    quantity=int(float(li_props.get("quantity") or 1)),
-                    unit_price=str(li_props.get("price") or "0"),
+                    product_id=str(prod.get("id") or ""),
+                    sku=prod.get("Product_Code"),
+                    name=prod.get("Product_Name") or "Unnamed Item",
+                    quantity=int(float(prod.get("quantity") or prod.get("Quantity") or 1)),
+                    unit_price=str(prod.get("unit_price") or prod.get("Unit_Price") or prod.get("list_price") or "0"),
                 )
             )
 
         if not crm_items:
-            raise PermanentApiError(f"Deal {crm_deal_id} has no line items in HubSpot")
+            raise PermanentApiError(f"Deal {crm_deal_id} has no products attached in Zoho CRM")
 
         if deal_sync is None:
             deal_sync = DealSync(
                 crm_deal_id=crm_deal_id,
                 deal_name=deal_name,
                 deal_stage=deal_stage,
-                crm_company_id=company_ids[0],
+                crm_company_id=company_id,
                 crm_company_name=crm_company.name,
                 crm_company_email=crm_company.email,
                 crm_company_tax_number=crm_company.tax_number,
@@ -204,7 +200,7 @@ def sync_deal_to_zoho(
                         "company_name": crm_company.name,
                         "contact_type": "customer",
                         "email": crm_company.email,
-                        "custom_fields": [{"label": "CRM Company ID", "value": company_ids[0]}] if company_ids else [],
+                        "custom_fields": [{"label": "CRM Company ID", "value": company_id}] if company_id else [],
                     },
                     crm_deal_id=crm_deal_id,
                 )
@@ -256,7 +252,7 @@ def sync_deal_to_zoho(
                         "customer_id": deal_sync.zoho_customer_id,
                         "reference_number": so_ref,
                         "line_items": so_line_items,
-                        "notes": f"Synced from HubSpot Deal {crm_deal_id} ({deal_name})",
+                        "notes": f"Synced from Zoho CRM Deal {crm_deal_id} ({deal_name})",
                     },
                     crm_deal_id=crm_deal_id,
                 )
@@ -291,9 +287,9 @@ def sync_deal_to_zoho(
             deal_sync.last_error = str(exc)
             db.commit()
             try:
-                hubspot.update_deal_properties(
+                crm.update_deal_properties(
                     crm_deal_id,
-                    {"zoho_sync_status": "FAILED_PERMANENT", "zoho_sync_error": str(exc)[:500]},
+                    {"Zoho_Sync_Status": "FAILED_PERMANENT", "Zoho_Sync_Error": str(exc)[:500]},
                 )
             except Exception:
                 pass

@@ -8,7 +8,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.models import DealSync, MilestoneInvoice
-from app.clients.hubspot_client import HubSpotClient
+from app.clients.zoho_crm_client import ZohoCrmClient
 from app.domain.money import InvoiceRecord, compute_deal_financial_summary, round_money
 from app.clients.zoho_client import ZohoBooksClient
 
@@ -22,8 +22,8 @@ def _parse_date(value: Optional[str]) -> Optional[date]:
         return None
 
 
-def _sync_single_deal_to_hubspot(db: Session, hubspot: HubSpotClient, deal_sync: DealSync) -> bool:
-    """Compute rollups for one deal and PATCH HubSpot only if values changed."""
+def _sync_single_deal_to_crm(db: Session, crm: ZohoCrmClient, deal_sync: DealSync) -> bool:
+    """Compute rollups for one deal and PUT Zoho CRM only if values changed."""
     milestones = db.query(MilestoneInvoice).filter_by(deal_sync_id=deal_sync.id).all()
     invoice_records = [
         InvoiceRecord(
@@ -43,22 +43,22 @@ def _sync_single_deal_to_hubspot(db: Session, hubspot: HubSpotClient, deal_sync:
     summary = compute_deal_financial_summary(so_total, invoice_records)
 
     crm_payload = {
-        "zoho_sales_order_id": deal_sync.zoho_sales_order_id or "",
-        "zoho_sales_order_total": str(summary.sales_order_total),
-        "zoho_pct_invoiced": str(summary.percentage_invoiced),
-        "zoho_pct_collected": str(summary.percentage_collected),
-        "zoho_amount_unpaid": str(summary.amount_invoiced_unpaid),
-        "zoho_amount_not_invoiced": str(summary.amount_not_yet_invoiced),
-        "zoho_next_due_date": summary.next_due_date.isoformat() if summary.next_due_date else "",
-        "zoho_is_overdue": "true" if summary.is_overdue else "false",
-        "zoho_sync_status": deal_sync.sync_status,
+        "Zoho_Sales_Order_ID": deal_sync.zoho_sales_order_id or "",
+        "Zoho_Sales_Order_Total": float(summary.sales_order_total),
+        "Zoho_Pct_Invoiced": float(summary.percentage_invoiced),
+        "Zoho_Pct_Collected": float(summary.percentage_collected),
+        "Zoho_Amount_Unpaid": float(summary.amount_invoiced_unpaid),
+        "Zoho_Amount_Not_Invoiced": float(summary.amount_not_yet_invoiced),
+        "Zoho_Next_Due_Date": summary.next_due_date.isoformat() if summary.next_due_date else None,
+        "Zoho_Is_Overdue": summary.is_overdue,
+        "Zoho_Sync_Status": deal_sync.sync_status,
     }
 
     payload_hash = hashlib.sha256(json.dumps(crm_payload, sort_keys=True).encode("utf-8")).hexdigest()
     if payload_hash == deal_sync.last_crm_payload_hash:
         return False  # Nothing changed — skip CRM write
 
-    hubspot.update_deal_properties(deal_sync.crm_deal_id, crm_payload)
+    crm.update_deal_properties(deal_sync.crm_deal_id, crm_payload)
     deal_sync.last_crm_payload_hash = payload_hash
     db.commit()
     return True
@@ -67,11 +67,11 @@ def _sync_single_deal_to_hubspot(db: Session, hubspot: HubSpotClient, deal_sync:
 def sync_zoho_to_crm(db: Session, modified_since_iso: Optional[str] = None) -> dict[str, int]:
     """
     Pull updated invoices from Zoho Books, update local snapshots,
-    and push changed rollups back to HubSpot.
+    and push changed rollups back to Zoho CRM.
     """
     sync_run_id = uuid.uuid4().hex[:12]
     zoho = ZohoBooksClient(db, sync_run_id=sync_run_id)
-    hubspot = HubSpotClient(db, sync_run_id=sync_run_id)
+    crm = ZohoCrmClient(db, sync_run_id=sync_run_id)
 
     zoho_invoices = zoho.list_invoices(last_modified_time=modified_since_iso)
     affected_deal_ids: set[int] = set()
@@ -110,7 +110,7 @@ def sync_zoho_to_crm(db: Session, modified_since_iso: Optional[str] = None) -> d
     crm_updates = 0
     for deal_sync_id in affected_deal_ids:
         ds = db.query(DealSync).filter_by(id=deal_sync_id).first()
-        if ds and _sync_single_deal_to_hubspot(db, hubspot, ds):
+        if ds and _sync_single_deal_to_crm(db, crm, ds):
             crm_updates += 1
 
     return {

@@ -29,7 +29,7 @@ export function LogsView({ logs, dealFilter, systemFilter, onFilterChange }: Pro
         >
           <option value="">All Systems</option>
           <option value="ZOHO">Zoho Books</option>
-          <option value="HUBSPOT">HubSpot CRM</option>
+          <option value="ZOHO_CRM">Zoho CRM</option>
         </select>
         <span className="ml-auto text-xs text-slate-500">{logs.length} calls shown</span>
       </div>

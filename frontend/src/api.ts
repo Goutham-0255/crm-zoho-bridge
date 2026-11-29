@@ -53,7 +53,7 @@ export interface CollectionRow {
 export interface IntegrationLogRow {
   id: number;
   crm_deal_id: string | null;
-  system: 'ZOHO' | 'HUBSPOT';
+  system: 'ZOHO' | 'ZOHO_CRM' | 'HUBSPOT';
   direction: 'OUTBOUND' | 'INBOUND';
   method: string;
   endpoint: string;

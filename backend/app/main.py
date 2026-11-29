@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.clients.hubspot_client import HubSpotClient
+from app.clients.zoho_crm_client import ZohoCrmClient
 from app.clients.zoho_client import ZohoBooksClient
 from app.config import get_settings
 from app.database import Base, SessionLocal, engine, get_db
@@ -68,11 +68,10 @@ def run_background_catchup_sync() -> None:
             except Exception:
                 pass
 
-        if settings.hubspot_access_token:
+        if settings.zoho_refresh_token:
             try:
-                since_ms = int((now - timedelta(hours=1)).timestamp() * 1000)
-                hs = HubSpotClient(db)
-                for deal in hs.search_closed_won_deals(modified_after_ms=since_ms):
+                crm = ZohoCrmClient(db)
+                for deal in crm.search_closed_won_deals():
                     deal_id = str(deal["id"])
                     existing = db.query(DealSync).filter_by(crm_deal_id=deal_id).first()
                     if not existing or existing.sync_status == "PENDING":
@@ -149,34 +148,35 @@ def _bg_sync_zoho() -> None:
         db.close()
 
 
+@app.post("/webhooks/crm", status_code=202)
 @app.post("/webhooks/hubspot", status_code=202)
-async def hubspot_webhook(request: Request, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+async def crm_webhook(request: Request, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     payload = await request.json()
     events = payload if isinstance(payload, list) else [payload]
     queued = 0
 
     for ev in events:
-        event_id = str(ev.get("eventId") or ev.get("id") or f"hs-{hash(json.dumps(ev, sort_keys=True))}")
+        event_id = str(ev.get("eventId") or ev.get("id") or f"crm-{hash(json.dumps(ev, sort_keys=True))}")
         if db.query(ProcessedEvent).filter_by(event_id=event_id).first():
             continue
 
         db.add(
             ProcessedEvent(
                 event_id=event_id,
-                source="HUBSPOT",
-                event_type=str(ev.get("subscriptionType") or "deal.propertyChange"),
+                source="ZOHO_CRM",
+                event_type=str(ev.get("subscriptionType") or ev.get("event_type") or "deal.closedWon"),
                 payload_json=json.dumps(ev)[:2000],
             )
         )
         db.commit()
 
-        deal_id = str(ev.get("objectId") or ev.get("deal_id") or "")
+        deal_id = str(ev.get("objectId") or ev.get("deal_id") or ev.get("id") or "")
         record_integration_log(
             db,
-            system="HUBSPOT",
+            system="ZOHO_CRM",
             direction="INBOUND",
             method="POST",
-            endpoint="/webhooks/hubspot",
+            endpoint="/webhooks/crm",
             status_code=202,
             crm_deal_id=deal_id or None,
             request_payload=ev,
@@ -457,10 +457,10 @@ def api_call_metrics(db: Session = Depends(get_db), _: str = Depends(verify_revi
         .all()
     )
     total_zoho = db.query(func.count(IntegrationLog.id)).filter(IntegrationLog.system == "ZOHO").scalar()
-    total_hubspot = db.query(func.count(IntegrationLog.id)).filter(IntegrationLog.system == "HUBSPOT").scalar()
+    total_crm = db.query(func.count(IntegrationLog.id)).filter(IntegrationLog.system == "ZOHO_CRM").scalar()
     return {
         "total_zoho_calls": total_zoho,
-        "total_hubspot_calls": total_hubspot,
+        "total_hubspot_calls": total_crm,
         "zoho_calls_per_deal": [{"crm_deal_id": d, "calls": c} for d, c in per_deal],
     }
 
