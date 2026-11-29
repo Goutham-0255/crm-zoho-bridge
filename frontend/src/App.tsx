@@ -398,6 +398,27 @@ export default function App() {
                 });
               }
             }}
+            onRetryDeal={async (dealId) => {
+              setNotice(null);
+              try {
+                const res = await api.syncDeal(dealId);
+                await loadAll();
+                setNotice({
+                  kind: res.last_error ? 'err' : 'ok',
+                  text: res.last_error
+                    ? `Deal ${dealId}: ${res.last_error}`
+                    : `Deal ${dealId} synced (${res.sync_status}).`,
+                });
+              } catch (err) {
+                setNotice({
+                  kind: 'err',
+                  text:
+                    err instanceof Error
+                      ? err.message
+                      : 'Failed to re-sync deal',
+                });
+              }
+            }}
           />
         )}
       </main>
