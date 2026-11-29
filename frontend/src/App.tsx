@@ -43,6 +43,7 @@ export default function App() {
   const [username, setUsername] = useState('reviewer');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
 
   const [tab, setTab] = useState<Tab>('deals');
@@ -95,6 +96,7 @@ export default function App() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setSigningIn(true);
     setAuthCredentials(username, password);
     try {
       await api.checkAuth();
@@ -106,6 +108,8 @@ export default function App() {
       } else {
         setAuthError('Invalid username or password');
       }
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -163,9 +167,10 @@ export default function App() {
             {authError && <p className="text-[12px] text-red-600">{authError}</p>}
             <button
               type="submit"
-              className="mt-1 w-full rounded-md bg-zinc-900 py-2 text-[13px] font-medium text-white transition hover:bg-zinc-800"
+              disabled={signingIn}
+              className="mt-1 w-full rounded-md bg-zinc-900 py-2 text-[13px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
-              Sign in
+              {signingIn ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
         </div>

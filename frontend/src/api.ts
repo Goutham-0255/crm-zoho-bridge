@@ -151,6 +151,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(detail || `HTTP ${res.status}`);
   }
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      `Expected JSON from API (${API_BASE || 'same-origin'}) — check VITE_API_BASE_URL in Vercel`
+    );
+  }
   return res.json() as Promise<T>;
 }
 
