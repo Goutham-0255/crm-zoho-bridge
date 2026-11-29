@@ -43,15 +43,13 @@ def _sync_single_deal_to_crm(db: Session, crm: ZohoCrmClient, deal_sync: DealSyn
     summary = compute_deal_financial_summary(so_total, invoice_records)
 
     next_step_text = (
-        f"SO:{deal_sync.zoho_sales_order_number or '-'} | "
-        f"Total:{summary.sales_order_total} | "
-        f"Inv:{summary.percentage_invoiced}% | "
-        f"Paid:{summary.percentage_collected}% | "
-        f"Unpaid:{summary.amount_invoiced_unpaid} | "
-        f"Uninv:{summary.amount_not_yet_invoiced} | "
-        f"Due:{summary.next_due_date.isoformat() if summary.next_due_date else '-'} | "
-        f"Overdue:{'Yes' if summary.is_overdue else 'No'}"
-    )[:255]
+        f"SO:{deal_sync.zoho_sales_order_number or '-'}|"
+        f"Tot:{summary.sales_order_total}|"
+        f"Inv:{summary.percentage_invoiced}%|"
+        f"Pd:{summary.percentage_collected}%|"
+        f"Due:{summary.next_due_date.isoformat() if summary.next_due_date else '-'}|"
+        f"OD:{'Y' if summary.is_overdue else 'N'}"
+    )[:100]
 
     crm_payload = {"Next_Step": next_step_text}
 

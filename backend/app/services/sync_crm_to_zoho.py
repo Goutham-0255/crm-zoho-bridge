@@ -311,7 +311,7 @@ def sync_deal_to_zoho(
             try:
                 crm.update_deal_properties(
                     crm_deal_id,
-                    {"Next_Step": f"SYNC ERROR: {str(exc)[:200]}"},
+                    {"Next_Step": f"SYNC ERR: {str(exc)[:88]}"},
                 )
             except Exception:
                 pass
