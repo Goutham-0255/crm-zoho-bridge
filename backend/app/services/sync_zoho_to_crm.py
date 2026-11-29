@@ -11,6 +11,7 @@ from app.models import DealSync, MilestoneInvoice
 from app.clients.zoho_crm_client import ZohoCrmClient
 from app.domain.money import InvoiceRecord, compute_deal_financial_summary, round_money
 from app.clients.zoho_client import ZohoBooksClient
+from app.services.audit_log import PermanentApiError
 
 
 def _parse_date(value: Optional[str]) -> Optional[date]:
@@ -68,7 +69,13 @@ def _sync_single_deal_to_crm(db: Session, crm: ZohoCrmClient, deal_sync: DealSyn
     if payload_hash == deal_sync.last_crm_payload_hash:
         return False  # Nothing changed — skip CRM write
 
-    crm.update_deal_properties(deal_sync.crm_deal_id, crm_payload)
+    try:
+        crm.update_deal_properties(deal_sync.crm_deal_id, crm_payload)
+    except PermanentApiError:
+        # Don't repeat identical invalid-ID CRM writes on every future sync.
+        deal_sync.last_crm_payload_hash = payload_hash
+        db.commit()
+        raise
     deal_sync.last_crm_payload_hash = payload_hash
     db.commit()
     return True
