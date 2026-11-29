@@ -8,9 +8,9 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.models import DealSync, MilestoneInvoice
-from app.services.hubspot_client import HubSpotClient
-from app.services.money import InvoiceRecord, compute_deal_financial_summary, round_money
-from app.services.zoho_client import ZohoBooksClient
+from app.clients.hubspot_client import HubSpotClient
+from app.domain.money import InvoiceRecord, compute_deal_financial_summary, round_money
+from app.clients.zoho_client import ZohoBooksClient
 
 
 def _parse_date(value: Optional[str]) -> Optional[date]:

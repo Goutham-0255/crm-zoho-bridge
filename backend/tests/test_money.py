@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from app.services.money import (
+from app.domain.money import (
     InvoiceRecord,
     calculate_vat_and_total,
     classify_aging_bucket,

@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.models import CustomerMatchReview, DealSync, ItemMapping, MilestoneInvoice
 from app.services.audit_log import PermanentApiError, TransientApiError
-from app.services.hubspot_client import HubSpotClient
-from app.services.matching import (
+from app.clients.hubspot_client import HubSpotClient
+from app.domain.matching import (
     CrmCompany,
     CrmLineItem,
     MatchStatus,
@@ -19,8 +19,8 @@ from app.services.matching import (
     map_deal_items,
     match_customer,
 )
-from app.services.money import calculate_vat_and_total, round_money, split_into_milestones
-from app.services.zoho_client import ZohoBooksClient
+from app.domain.money import calculate_vat_and_total, round_money, split_into_milestones
+from app.clients.zoho_client import ZohoBooksClient
 
 
 def _find_vat_tax_id(zoho: ZohoBooksClient, vat_rate: Decimal, crm_deal_id: str) -> Optional[str]:

@@ -1,4 +1,4 @@
-from app.services.matching import (
+from app.domain.matching import (
     CrmCompany,
     CrmLineItem,
     MatchStatus,
