@@ -83,10 +83,33 @@ export interface ReviewItem {
   created_at: string;
 }
 
+export interface ItemMappingRow {
+  id: number;
+  crm_product_id: string;
+  crm_sku: string | null;
+  crm_name: string;
+  zoho_item_id: string;
+  zoho_item_name: string | null;
+  created_at: string;
+}
+
+export interface ZohoItemOption {
+  item_id: string;
+  name: string;
+  sku: string | null;
+  rate: number | null;
+}
+
 export interface ApiMetrics {
   total_zoho_calls: number;
+  total_crm_calls?: number;
   total_hubspot_calls: number;
   zoho_calls_per_deal: { crm_deal_id: string; calls: number }[];
+}
+
+export interface SyncRunResult {
+  crm_to_zoho?: { closed_won_checked: number; new_deals_synced: number };
+  zoho_to_crm: { invoices_checked: number; deals_affected: number; crm_deals_updated: number };
 }
 
 export function getAuthHeader(): string | null {
@@ -119,7 +142,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
+    let detail = text;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.detail) detail = String(parsed.detail);
+    } catch {
+      // keep raw text
+    }
+    throw new Error(detail || `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -128,9 +158,15 @@ export const api = {
   checkAuth: () => apiFetch<{ username: string }>('/api/auth/me'),
   getDeals: () => apiFetch<DealSyncItem[]>('/api/deals'),
   syncDeal: (dealId: string) =>
-    apiFetch<{ crm_deal_id: string; sync_status: string }>(`/api/deals/${dealId}/sync`, { method: 'POST' }),
+    apiFetch<{ crm_deal_id: string; sync_status: string; last_error?: string | null }>(
+      `/api/deals/${dealId}/sync`,
+      { method: 'POST' },
+    ),
   raiseMilestone: (dealId: string, milestoneNumber: number) =>
-    apiFetch(`/api/deals/${dealId}/milestones/${milestoneNumber}`, { method: 'POST' }),
+    apiFetch<{ milestone_number: number; zoho_invoice_id: string; status: string }>(
+      `/api/deals/${dealId}/milestones/${milestoneNumber}`,
+      { method: 'POST' },
+    ),
   getCollections: () => apiFetch<CollectionRow[]>('/api/collections'),
   getLogs: (dealId?: string, system?: string) => {
     const params = new URLSearchParams();
@@ -148,6 +184,7 @@ export const api = {
         selected_zoho_customer_name: selectedName ?? null,
       }),
     }),
+  getItemMappings: () => apiFetch<ItemMappingRow[]>('/api/item-mappings'),
   saveItemMapping: (body: {
     crm_product_id: string;
     crm_name: string;
@@ -155,6 +192,9 @@ export const api = {
     crm_sku?: string;
     zoho_item_name?: string;
   }) => apiFetch('/api/item-mappings', { method: 'POST', body: JSON.stringify(body) }),
+  deleteItemMapping: (mappingId: number) =>
+    apiFetch(`/api/item-mappings/${mappingId}`, { method: 'DELETE' }),
+  getZohoItems: () => apiFetch<ZohoItemOption[]>('/api/zoho/items'),
   getMetrics: () => apiFetch<ApiMetrics>('/api/metrics/api-calls'),
-  runSync: () => apiFetch('/api/sync/run', { method: 'POST' }),
+  runSync: () => apiFetch<SyncRunResult>('/api/sync/run', { method: 'POST' }),
 };
