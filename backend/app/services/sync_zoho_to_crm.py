@@ -42,17 +42,18 @@ def _sync_single_deal_to_crm(db: Session, crm: ZohoCrmClient, deal_sync: DealSyn
     so_total = deal_sync.sales_order_total or Decimal("0.00")
     summary = compute_deal_financial_summary(so_total, invoice_records)
 
-    crm_payload = {
-        "Zoho_Sales_Order_ID": deal_sync.zoho_sales_order_id or "",
-        "Zoho_Sales_Order_Total": float(summary.sales_order_total),
-        "Zoho_Pct_Invoiced": float(summary.percentage_invoiced),
-        "Zoho_Pct_Collected": float(summary.percentage_collected),
-        "Zoho_Amount_Unpaid": float(summary.amount_invoiced_unpaid),
-        "Zoho_Amount_Not_Invoiced": float(summary.amount_not_yet_invoiced),
-        "Zoho_Next_Due_Date": summary.next_due_date.isoformat() if summary.next_due_date else None,
-        "Zoho_Is_Overdue": summary.is_overdue,
-        "Zoho_Sync_Status": deal_sync.sync_status,
-    }
+    next_step_text = (
+        f"SO:{deal_sync.zoho_sales_order_number or '-'} | "
+        f"Total:{summary.sales_order_total} | "
+        f"Inv:{summary.percentage_invoiced}% | "
+        f"Paid:{summary.percentage_collected}% | "
+        f"Unpaid:{summary.amount_invoiced_unpaid} | "
+        f"Uninv:{summary.amount_not_yet_invoiced} | "
+        f"Due:{summary.next_due_date.isoformat() if summary.next_due_date else '-'} | "
+        f"Overdue:{'Yes' if summary.is_overdue else 'No'}"
+    )[:255]
+
+    crm_payload = {"Next_Step": next_step_text}
 
     payload_hash = hashlib.sha256(json.dumps(crm_payload, sort_keys=True).encode("utf-8")).hexdigest()
     if payload_hash == deal_sync.last_crm_payload_hash:

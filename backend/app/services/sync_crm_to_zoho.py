@@ -119,7 +119,7 @@ def sync_deal_to_zoho(
             tax_number=z_account.get("TRN") or z_account.get("Tax_Number"),
         )
 
-        # Load deal products
+        # Load deal products (native /Products if available, else parse Description lines: Name | Qty | Price)
         raw_products = crm.get_deal_products(crm_deal_id)
         crm_items: list[CrmLineItem] = []
         for prod in raw_products:
@@ -133,8 +133,24 @@ def sync_deal_to_zoho(
                 )
             )
 
+        if not crm_items and z_deal.get("Description"):
+            for idx, line in enumerate(str(z_deal["Description"]).splitlines(), start=1):
+                parts = [p.strip() for p in line.split("|")]
+                if len(parts) == 3 and parts[0]:
+                    crm_items.append(
+                        CrmLineItem(
+                            product_id=f"desc-{crm_deal_id}-{idx}",
+                            sku=None,
+                            name=parts[0],
+                            quantity=int(float(parts[1])),
+                            unit_price=parts[2],
+                        )
+                    )
+
         if not crm_items:
-            raise PermanentApiError(f"Deal {crm_deal_id} has no products attached in Zoho CRM")
+            raise PermanentApiError(
+                f"Deal {crm_deal_id} has no products (add lines 'Item Name | Qty | Price' in Description)"
+            )
 
         if deal_sync is None:
             deal_sync = DealSync(
@@ -289,7 +305,7 @@ def sync_deal_to_zoho(
             try:
                 crm.update_deal_properties(
                     crm_deal_id,
-                    {"Zoho_Sync_Status": "FAILED_PERMANENT", "Zoho_Sync_Error": str(exc)[:500]},
+                    {"Next_Step": f"SYNC ERROR: {str(exc)[:200]}"},
                 )
             except Exception:
                 pass
