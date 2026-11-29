@@ -120,8 +120,14 @@ def sync_zoho_to_crm(db: Session, modified_since_iso: Optional[str] = None) -> d
     crm_updates = 0
     for deal_sync_id in affected_deal_ids:
         ds = db.query(DealSync).filter_by(id=deal_sync_id).first()
-        if ds and _sync_single_deal_to_crm(db, crm, ds):
-            crm_updates += 1
+        if not ds:
+            continue
+        try:
+            if _sync_single_deal_to_crm(db, crm, ds):
+                crm_updates += 1
+        except Exception as exc:
+            ds.last_error = f"CRM write failed: {exc}"
+            db.commit()
 
     return {
         "invoices_checked": len(zoho_invoices),
