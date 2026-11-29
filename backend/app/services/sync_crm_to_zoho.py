@@ -69,8 +69,8 @@ def sync_deal_to_zoho(
     raise_milestone: Optional[int] = 1,
 ) -> DealSync:
     """
-    Idempotently sync a HubSpot Closed Won deal to Zoho Books:
-      1. Fetch deal, company, and line items from HubSpot
+    Idempotently sync a Zoho CRM Closed Won deal to Zoho Books:
+      1. Fetch deal, account, and line items (or Description lines) from Zoho CRM
       2. Match or create Zoho customer (pause for human if ambiguous)
       3. Strictly map CRM products to Zoho items (never guess)
       4. Create Sales Order (with crash-recovery reference lookup)
@@ -370,7 +370,7 @@ def create_milestone_invoice(
                 "reference_number": inv_ref,
                 "payment_terms": 30,
                 "line_items": [line_item],
-                "notes": f"Milestone {milestone_number} ({milestone.label}) for HubSpot Deal {deal_sync.crm_deal_id}",
+                "notes": f"Milestone {milestone_number} ({milestone.label}) for CRM Deal {deal_sync.crm_deal_id}",
             },
             crm_deal_id=deal_sync.crm_deal_id,
         )

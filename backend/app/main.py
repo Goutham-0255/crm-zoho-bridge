@@ -52,7 +52,7 @@ def verify_reviewer(credentials: HTTPBasicCredentials = Depends(security)) -> st
 
 
 def run_background_catchup_sync() -> None:
-    """Periodic catch-up job: retry transient failures, poll HubSpot, and sync Zoho -> CRM."""
+    """Periodic catch-up job: retry transient failures, poll Zoho CRM, and sync Zoho -> CRM."""
     db = SessionLocal()
     try:
         now = datetime.now(timezone.utc)
@@ -109,7 +109,7 @@ async def lifespan(_: FastAPI):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="CRM <-> Zoho Books Integration", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Bridge", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -351,16 +351,65 @@ class ItemMappingBody(BaseModel):
     zoho_item_name: Optional[str] = None
 
 
+@app.get("/api/item-mappings")
+def list_item_mappings(db: Session = Depends(get_db), _: str = Depends(verify_reviewer)):
+    rows = db.query(ItemMapping).order_by(ItemMapping.created_at.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "crm_product_id": r.crm_product_id,
+            "crm_sku": r.crm_sku,
+            "crm_name": r.crm_name,
+            "zoho_item_id": r.zoho_item_id,
+            "zoho_item_name": r.zoho_item_name,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
 @app.post("/api/item-mappings")
 def create_item_mapping(body: ItemMappingBody, db: Session = Depends(get_db), _: str = Depends(verify_reviewer)):
     existing = db.query(ItemMapping).filter_by(crm_product_id=body.crm_product_id).first()
     if existing:
+        existing.crm_name = body.crm_name
+        existing.crm_sku = body.crm_sku
         existing.zoho_item_id = body.zoho_item_id
         existing.zoho_item_name = body.zoho_item_name
     else:
         db.add(ItemMapping(**body.model_dump()))
     db.commit()
     return {"saved": True, "crm_product_id": body.crm_product_id, "zoho_item_id": body.zoho_item_id}
+
+
+@app.delete("/api/item-mappings/{mapping_id}")
+def delete_item_mapping(mapping_id: int, db: Session = Depends(get_db), _: str = Depends(verify_reviewer)):
+    row = db.query(ItemMapping).filter_by(id=mapping_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Item mapping not found")
+    db.delete(row)
+    db.commit()
+    return {"deleted": True}
+
+
+@app.get("/api/zoho/items")
+def list_zoho_items(db: Session = Depends(get_db), _: str = Depends(verify_reviewer)):
+    if not (settings.zoho_refresh_token and settings.zoho_org_id):
+        return []
+    try:
+        zoho = ZohoBooksClient(db)
+        items = zoho.list_items()
+        return [
+            {
+                "item_id": str(i["item_id"]),
+                "name": i.get("name", ""),
+                "sku": i.get("sku"),
+                "rate": i.get("rate"),
+            }
+            for i in items
+        ]
+    except Exception:
+        return []
 
 
 @app.get("/api/collections")
@@ -460,6 +509,7 @@ def api_call_metrics(db: Session = Depends(get_db), _: str = Depends(verify_revi
     total_crm = db.query(func.count(IntegrationLog.id)).filter(IntegrationLog.system == "ZOHO_CRM").scalar()
     return {
         "total_zoho_calls": total_zoho,
+        "total_crm_calls": total_crm,
         "total_hubspot_calls": total_crm,
         "zoho_calls_per_deal": [{"crm_deal_id": d, "calls": c} for d, c in per_deal],
     }
@@ -467,5 +517,30 @@ def api_call_metrics(db: Session = Depends(get_db), _: str = Depends(verify_revi
 
 @app.post("/api/sync/run")
 def manual_sync_run(db: Session = Depends(get_db), _: str = Depends(verify_reviewer)):
-    zoho_summary = sync_zoho_to_crm(db)
-    return {"zoho_to_crm": zoho_summary}
+    crm_checked = 0
+    crm_synced = 0
+    if settings.zoho_refresh_token:
+        try:
+            crm = ZohoCrmClient(db)
+            for deal in crm.search_closed_won_deals():
+                crm_checked += 1
+                deal_id = str(deal["id"])
+                existing = db.query(DealSync).filter_by(crm_deal_id=deal_id).first()
+                if not existing or existing.sync_status == "PENDING":
+                    try:
+                        sync_deal_to_zoho(db, deal_id, raise_milestone=1)
+                        crm_synced += 1
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    zoho_summary = sync_zoho_to_crm(db) if (settings.zoho_refresh_token and settings.zoho_org_id) else {
+        "invoices_checked": 0,
+        "deals_affected": 0,
+        "crm_deals_updated": 0,
+    }
+    return {
+        "crm_to_zoho": {"closed_won_checked": crm_checked, "new_deals_synced": crm_synced},
+        "zoho_to_crm": zoho_summary,
+    }

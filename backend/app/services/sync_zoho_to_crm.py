@@ -42,6 +42,17 @@ def _sync_single_deal_to_crm(db: Session, crm: ZohoCrmClient, deal_sync: DealSyn
     so_total = deal_sync.sales_order_total or Decimal("0.00")
     summary = compute_deal_financial_summary(so_total, invoice_records)
 
+    if (
+        deal_sync.zoho_sales_order_id
+        and summary.sales_order_total > Decimal("0.00")
+        and summary.percentage_invoiced >= Decimal("100.00")
+        and summary.percentage_collected >= Decimal("100.00")
+        and summary.amount_invoiced_unpaid == Decimal("0.00")
+    ):
+        deal_sync.sync_status = "COMPLETED"
+    elif deal_sync.sync_status == "COMPLETED":
+        deal_sync.sync_status = "SALES_ORDER_CREATED"
+
     next_step_text = (
         f"SO:{deal_sync.zoho_sales_order_number or '-'}|"
         f"Tot:{summary.sales_order_total}|"
