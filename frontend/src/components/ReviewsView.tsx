@@ -16,6 +16,7 @@ interface Props {
     zoho_item_name?: string;
   }) => Promise<void>;
   onDeleteItemMapping: (mappingId: number) => Promise<void>;
+  onRetryDeal: (dealId: string) => Promise<void>;
 }
 
 export function ReviewsView({
@@ -26,11 +27,13 @@ export function ReviewsView({
   onResolveReview,
   onSaveItemMapping,
   onDeleteItemMapping,
+  onRetryDeal,
 }: Props) {
   const [crmProductId, setCrmProductId] = useState('');
   const [crmName, setCrmName] = useState('');
   const [zohoItemId, setZohoItemId] = useState('');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [retryingDealId, setRetryingDealId] = useState<string | null>(null);
   const [savingMap, setSavingMap] = useState(false);
 
   const unmappedDeals = deals.filter((d) => d.sync_status === 'UNMAPPED_ITEMS');
@@ -159,16 +162,33 @@ export function ReviewsView({
                       <div className="text-zinc-600">{d.last_error}</div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCrmProductId(guessedId);
-                      setCrmName(parsedName);
-                    }}
-                    className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
-                  >
-                    Fill form
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCrmProductId(guessedId);
+                        setCrmName(parsedName);
+                      }}
+                      className="rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                    >
+                      Fill form
+                    </button>
+                    <button
+                      type="button"
+                      disabled={retryingDealId === d.crm_deal_id}
+                      onClick={async () => {
+                        setRetryingDealId(d.crm_deal_id);
+                        try {
+                          await onRetryDeal(d.crm_deal_id);
+                        } finally {
+                          setRetryingDealId(null);
+                        }
+                      }}
+                      className="rounded bg-zinc-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-zinc-800 disabled:opacity-40"
+                    >
+                      {retryingDealId === d.crm_deal_id ? 'Syncing…' : 'Re-sync'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
