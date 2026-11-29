@@ -136,23 +136,42 @@ export function ReviewsView({
             <h2 className="text-[13px] font-semibold text-zinc-900">
               Deals Blocked on Item Mapping
             </h2>
-            {unmappedDeals.map((d) => (
-              <div
-                key={d.id}
-                className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2.5 text-[12px]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <div>
-                  <div className="font-medium text-zinc-900">
-                    {d.deal_name}{' '}
-                    <span className="font-mono text-[11px] text-zinc-500">
-                      (desc-{d.crm_deal_id}-1)
-                    </span>
+            {unmappedDeals.map((d) => {
+              const guessedId = `desc-${d.crm_deal_id}-1`;
+              const errPrefix = 'Unmapped or ambiguous items (never guessed): ';
+              const parsedName = d.last_error?.startsWith(errPrefix)
+                ? d.last_error.slice(errPrefix.length).split(',')[0].trim()
+                : d.deal_name;
+              return (
+                <div
+                  key={d.id}
+                  className="flex items-start justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2.5 text-[12px]"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <div>
+                      <div className="font-medium text-zinc-900">
+                        {d.deal_name}{' '}
+                        <span className="font-mono text-[11px] text-zinc-500">
+                          ({guessedId})
+                        </span>
+                      </div>
+                      <div className="text-zinc-600">{d.last_error}</div>
+                    </div>
                   </div>
-                  <div className="text-zinc-600">{d.last_error}</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCrmProductId(guessedId);
+                      setCrmName(parsedName);
+                    }}
+                    className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                  >
+                    Fill form
+                  </button>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
